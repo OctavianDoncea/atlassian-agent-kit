@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     hitl_enabled: bool = True
     hitl_ttl_seconds: int = 900
 
+    # Webhooks
+    webhook_secret: str = ''
+    webhook_signature_header: str = 'x-atlassian-webhook-signature'
+    webhook_require_timestamp: bool = False
+    webhook_timestamp_tolerance_s: int = 300
+    webhook_trigger_agent: bool = False
+
 @lru_cache()
 def get_settings() -> Settings:
     return Settings()

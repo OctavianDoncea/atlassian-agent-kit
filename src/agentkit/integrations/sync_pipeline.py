@@ -40,26 +40,18 @@ async def sync_space(client: AsyncConfluenceClient, space_key: str, max_pages: i
     # Concurrent, semaphore-bounded network fan-out
     results = await client.batch_fetch_markdown(ids)
 
-    # Sequential persistence
-    with SessionLocal() as db:
-        integration = db.query(Integration).filter_by(type=IntegrationType.confluence).one()
-        for page_id, result in zip(ids, results):
-            if isinstance(result, BaseException):
-                report.errors.append(f'{page_id}: {type(result).__name__}: {result}')
-                continue
-            markdown, page = result
-            digest = content_hash(markdown)
-            row = db.query(PageSnapshot).filter_by(space_key=space_key, page_id=page_id).one_or_none()
-
-            if row is None:
-                db.add(PageSnapshot(integration_id=integration.id, space_key=space_key, page_id=page_id, title=page['title'], markdown=markdown, content_hash=digest))
-                report.created += 1
-            elif row.content_hash != digest:
-                row.title, row.markdown, row.content_hash = page['title'], markdown, digest
-                report.updated += 1
-            else:
-                report.unchanged += 1
-        db.commit()
+    for page_id, result in zip(ids, results):
+        if isinstance(result, BaseException):
+            report.errors.append(f'{page_id}: {type(result).__name__}: {result}')
+            continue
+        markdown, page = result
+        status = upsert_page_markdown(space_key, page_id, page['title'], markdown)
+        if status == 'created':
+            report.created += 1
+        elif status == 'updated':
+            report.updated += 1
+        else:
+            report.unchanged += 1
 
     report.duration_s = round(time.perf_counter() - started, 2)
     return report
@@ -67,3 +59,37 @@ async def sync_space(client: AsyncConfluenceClient, space_key: str, max_pages: i
 async def sync_space_concurrently(space_key: str, concurrency: int = 8, max_pages: int = 100) -> SyncReport:
     async with build_async_confluence_client(concurrency) as client:
         return await sync_space(client, space_key, max_pages=max_pages)
+
+def upsert_page_markdown(space_key: str, page_id: str, title: str, markdown: str) -> str:
+    """Idempotent upsert. Returns created|updated|unchanged"""
+
+
+    digest = content_hash(markdown)
+
+    with SessionLocal() as db:
+        integration = db.query(Integration).filter_by(type=IntegrationType.confluence).one()
+        row = db.query(PageSnapshot).filter_by(space_key=space_key, page_id=page_id).one_or_none()
+
+        if row is None:
+            db.add(PageSnapshot(integration_id=integration.id, space_key=space_key, page_id=page_id, title=title, markdown=markdown, content_hash=digest))
+            db.commit()
+            return 'created'
+        
+        if row.content_hash != digest:
+            row.title, row.markdown, row.content_hash = title, markdown, digest
+            db.commit()
+            return 'updated'
+
+        return 'unchanged'
+
+def remove_page_snapshot(space_key: str, page_id: str) -> bool:
+    with SessionLocal() as db:
+        n = db.query(PageSnapshot).filter_by(space_key=space_key, page_id=page_id).delete()
+        db.commit()
+        return n > 0
+
+async def refresh_page_by_id(client: AsyncConfluenceClient, page_id: str) -> str:
+    markdown, page = await client.get_page_markdown(page_id)
+    space_key = (page.get('space') or {}).get('key', '')
+
+    return upsert_page_markdown(space_key, page_id, page.get('title', ''), markdown)

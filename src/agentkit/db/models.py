@@ -163,3 +163,35 @@ class PendingAction(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WebhookEvent(Base):
+    __tablename__ = 'webhook_events'
+    __table_args__ = (UniqueConstraint('dedupe_key', name='uq_webhook_dedupe'), Index('ix_webhook_events_status_received', 'status', 'received_at'),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(60), nullable=False, default='atlassian')
+    event_type: Mapped[str] = mapped_column(String(120), nullable=False, default='unknown')
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    signature_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    payload: Mapped[str | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    proceessed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class JiraIssueCache(Base):
+    __tablename__ = 'jira_issue_cache'
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    issue_key: Mapped[str] = mapped_column(String(60), unique=True, index=True, nullable=False)
+    issue_id: Mapped[str | None] = mapped_column(String(60))
+    summary: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str | None] = mapped_column(String(120))
+    priority: Mapped[str | None] = mapped_column(String(120))
+    issue_type: Mapped[str | None] = mapped_column(String(120))
+    assignee: Mapped[str | None] = mapped_column(String(200))
+    raw_fields: Mapped[dict | None] = mapped_column(JSONB)
+    event_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

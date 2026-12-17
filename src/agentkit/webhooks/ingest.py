@@ -1,7 +1,6 @@
 """Webhook event processing: route verified events into local caches"""
-
-import logging
 from __future__ import annotations
+import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 from agentkit.config import get_settings

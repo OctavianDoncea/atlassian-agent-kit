@@ -58,6 +58,13 @@ def test_invalid_signature_rejected_and_audited():
         ev = db.query(WebhookEvent).one()
         assert ev.signature_status == 'invalid' and ev.status == 'rejected' and ev.payload is None
 
+def test_wrong_secret_on_known_body_is_rejected():
+    _post(ISSUE)
+    r = _post(ISSUE, secret='wrong' * 4)
+    assert r.status_code == 401
+    with SessionLocal() as db:
+        assert db.query(WebhookEvent).count() == 1
+
 def test_confluence_event_uses_injected_refresher(monkeypatch):
     calls = []
 

@@ -32,6 +32,8 @@ async def atlassian_webhook(request: Request, background: BackgroundTasks) -> di
         existing = db.query(WebhookEvent).filter_by(dedupe_key=dedupe_key).one_or_none()
 
         if existing is not None:
+            if result.status != 'verified':
+                raise HTTPException(status_code=401, detail=f'signature {result.status}: {result.detail}')
             return {'status': 'duplicate', 'event_id': str(existing.id)}
         
         row = WebhookEvent(
@@ -49,6 +51,8 @@ async def atlassian_webhook(request: Request, background: BackgroundTasks) -> di
             db.commit()
         except IntegrityError:
             db.rollback()
+            if result.status != 'verified':
+                raise HTTPException(status_code=401, detail=f'signature {result.status}: {result.detail}')
             return {'status': 'duplicate'}
 
         row_id = str(row.id)

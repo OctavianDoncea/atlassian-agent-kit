@@ -35,7 +35,7 @@ def main() -> None:
     ap.add_argument('--kind', choices=['issue', 'page'], default='issue')
     ap.add_argument('--tamper', action='store_true', help='sign then modify body (must be rejected)')
     ap.add_argument('--wrong-secret', action='store_true')
-    ap.add_argument('--target', default='http://localhost:8000/webhooks/atlassian')
+    ap.add_argument('--target', default='http://localhost:8000/webhook/atlassian')
     args = ap.parse_args()
 
     body = json.dumps(ISSUE_UPDATED if args.kind == 'issue' else PAGE_UPDATED, sort_keys=True).encode()

@@ -8,6 +8,7 @@ import { PassRateChart, VariantChart } from './components/Charts';
 import RunsTable from './components/RunsTable';
 import SchemaBrowser from './components/SchemaBrowser';
 import UsagePanel from './components/UsagePanel';
+import WebhookEvents from './components/WebhookEvents';
 
 export default function App() {
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -125,6 +126,7 @@ export default function App() {
 
       <AgentConsole onChanged={() => setHitlVersion((v) => v + 1)} />
       <ApprovalQueue version={hitlVersion} onChanged={() => setHitlVersion((v) => v + 1)} />
+      <WebhookEvents version={hitlVersion} />
 
       <section className="mt-6">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">Latest eval runs</h2>

@@ -47,6 +47,16 @@ export interface RunState {
     last_summary: { total: number; passed: number; failed: number; regressions: string[] }
 }
 
+export interface WebhookEventRow {
+    id: string;
+    event_type: string;
+    signature_status: string;
+    status: string;
+    error: string | null;
+    received_at: string;
+    processed_at: string | null;
+}
+
 async function get<T>(path: string): Promise<T> {
     const res = await fetch(path);
     if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
@@ -75,6 +85,7 @@ export const api = {
         if (!res.ok) throw new Error(`decide -> HTTP ${res.status}`);
         return res.json();
     },
+    webhookEvents: () => get<WebhookEventRow[]>('/api/webhooks/events'),
     agentRun: async (prompt: string, authMode = 'basic') => {
         const res = await fetch('/api/agent/run', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },

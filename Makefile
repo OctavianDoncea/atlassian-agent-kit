@@ -1,4 +1,4 @@
-.PHONY: install up down migrate revision seed verify test lint evals evals-dry-run run keygen web sync agent new-plugin rag-ingest rag-search approve hitl-list
+.PHONY: install up down migrate revision seed verify test lint evals evals-dry-run run keygen web sync agent new-plugin rag-ingest rag-search approve hitl-list webhook-demo webhook-register
 
 install:
 	pip install -e ".[dev]"
@@ -65,3 +65,9 @@ approve:
 
 hitl-list:
 	python -m agentkit.hitl.cli list
+
+webhook-demo:
+	python scripts/send_test_webhook.py --kind $(or $(kind),issue)
+
+webhook-register:
+	python scripts/register_webhook.py --url $(url) --auth $(or $(auth),basic)

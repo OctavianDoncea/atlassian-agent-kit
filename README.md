@@ -1,6 +1,6 @@
 # Atlassian Agent Kit
 
-A Python framework for calling Jira and Confluence as tools, then measuring whether an LLM picks the right tool and arguments. It ships a FastAPI backend, a React eval dashboard, an OAuth client for Atlassian Cloud, a Confluence sync pipeline, a local document search index, a human approval gate for write tools, a redactor that strips sensitive text before it leaves the process, and a ledger of LLM token use and USD cost.
+A Python framework for calling Jira and Confluence as tools, then measuring whether an LLM picks the right tool and arguments. It ships a FastAPI backend, a React eval dashboard, an OAuth client for Atlassian Cloud, a Confluence sync pipeline, a local document search index, a human approval gate for write tools, inbound Atlassian webhooks that keep a local issue and page cache current, a redactor that strips sensitive text before it leaves the process, and a ledger of LLM token use and USD cost.
 
 Python 3.11+. The LLM client talks to an OpenAI-compatible API (configured for Groq by default).
 
@@ -9,12 +9,13 @@ Python 3.11+. The LLM client talks to an OpenAI-compatible API (configured for G
 - **Tool-calling agent.** `scripts/run_agent.py` loads every plugin, redacts the prompt, and runs a multi-turn loop. Read tools run immediately. Write tools wait for a human decision, then the result is redacted before the next turn.
 - **Eval harness.** Cases in `evals/cases.yaml` ask the model to choose a tool and fill parameters. Judges score the result with exact match, subset match, or a second LLM for JQL that is semantically equivalent. Runs land in PostgreSQL (`eval_runs`) with duration and judge reasoning.
 - **Description tuning.** `evals/variants.yaml` holds alternate tool descriptions. `make tune` runs the same cases against each variant and records pass rate so you can see which wording the model follows.
-- **Eval Observatory.** The React app (`frontend/`) polls the API and shows pass rate over time, variant comparison, recent runs, regressions, the active JSON schemas, and LLM spend for the last 30 days. It can start a suite, run an agent session, and approve or reject queued writes. The approval queue updates from a server-sent event stream.
+- **Eval Observatory.** The React app (`frontend/`) polls the API and shows pass rate over time, variant comparison, recent runs, regressions, the active JSON schemas, and LLM spend for the last 30 days. It can start a suite, run an agent session, and approve or reject queued writes. The approval queue and the webhook delivery table update from a server-sent event stream.
 - **LLM usage.** Every model call goes through `agentkit.llm.chat_completion`. The gateway records input and output tokens, duration, and a USD cost in `llm_usage`. Eval cases are tagged `agent` and `judge`; the CLI agent is tagged `agent_loop`. Tuning reuses the agent path.
 - **Atlassian access.** OAuth 2.0 (3LO) stores encrypted access and refresh tokens. Basic auth with an API token is also supported for scripts. Built-in tools cover Jira search, get, create, and transition, plus Confluence list spaces, fetch a page as Markdown, and create a page.
 - **Confluence sync.** An async client pulls a space, converts storage format to Markdown, and upserts `page_snapshots` by content hash so unchanged pages are skipped.
 - **Local document search.** Markdown and text files are chunked, embedded with Ollama, and stored in Postgres with pgvector. The agent tool `local_rag_search` returns cited excerpts ranked by cosine similarity.
 - **Human approval.** `create_issue`, `transition_issue`, and `create_page` are stored as pending actions and are not sent to Atlassian until someone approves them. Other tools run immediately. Set `HITL_ENABLED=false` to skip the gate.
+- **Inbound webhooks.** `POST /webhook/atlassian` checks an HMAC-SHA256 signature, writes an audit row, and treats a repeated body as a duplicate. Verified Jira issue events upsert or delete `jira_issue_cache`. Confluence page events refresh or remove the matching `page_snapshots` row. The dashboard lists recent deliveries.
 - **PII redaction.** Pattern detectors (email, phone, card, IBAN, keys, and similar) replace matches with keyed placeholders before prompts, tool results, and judge payloads go to the model. The placeholder map stays in process. The approval queue shows redacted arguments. Optional Presidio is available via the `pii` extra.
 
 Built-in plugins also include local time tools (`get_current_time`, `convert_timezone`) that do not call Atlassian.
@@ -38,6 +39,8 @@ graph TD
     API --> DB
     Sync[Confluence sync] --> Conf
     Sync --> DB
+    AtlassianWH[Atlassian webhooks] --> API
+    API --> Cache[(jira_issue_cache)]
     CLI --> Gate[Approval gate]
     Dash --> Gate
     Gate --> Registry
@@ -51,7 +54,7 @@ Plugins are discovered from three places: `src/agentkit/plugins/builtin/`, `*.py
 
 ```bash
 cp .env.example .env
-# Fill POSTGRES_*, DATABASE_URL, TOKEN_ENCRYPTION_KEY, and GROQ_API_KEY.
+# Fill POSTGRES_*, DATABASE_URL, TOKEN_ENCRYPTION_KEY, GROQ_API_KEY, and WEBHOOK_SECRET.
 # Generate a Fernet key with: make keygen
 
 make install
@@ -88,6 +91,8 @@ make agent prompt="List Confluence spaces" auth=basic
 | `make rag-search q="journal entries" k=5` | nearest chunks for a query |
 | `make hitl-list` | pending actions waiting for a decision |
 | `make approve id=<uuid> d=approve` | approve or reject one action (`d=reject` to refuse it) |
+| `make webhook-demo kind=issue` | sign and POST a synthetic issue payload (`kind=page` sends a page update) |
+| `make webhook-register url=https://<host>/webhook/atlassian` | register Jira issue webhooks at that public URL (`auth=oauth` uses stored tokens) |
 | `make new-plugin name=github` | scaffold `plugins/github.py` |
 
 ## Evals
@@ -145,6 +150,39 @@ make approve id=<action-id>
 ```
 
 `make approve` records the decider as `octavian`. `python -m agentkit.hitl.cli decide --id <action-id> --decision reject --by <name>` sets both fields yourself.
+
+## Webhooks
+
+Atlassian posts to `POST /webhook/atlassian`. The handler reads the raw body, checks `WEBHOOK_SECRET` with HMAC-SHA256, and answers before the cache update runs. Set the secret to a long random string. With an empty secret every delivery is rejected.
+
+The signature header defaults to `x-atlassian-webhook-signature`. `x-hub-signature-256` and `x-webhook-signature` are accepted when that header is absent. The value may be hex, base64, a `sha256=` prefix, or `t=<unix>,v1=<digest>`. When the value includes `t`, that timestamp is part of the signed bytes. `WEBHOOK_REQUIRE_TIMESTAMP=true` rejects a header with no timestamp and any timestamp older than `WEBHOOK_TIMESTAMP_TOLERANCE_S` (300 seconds).
+
+A verified body is stored in `webhook_events` with status `received`, then processed in the background. The response is `{"status": "accepted", "event_id": ...}`. The same body hash later returns `duplicate` and is not processed again. A missing or wrong signature returns 401. That attempt is still audited, with status `rejected`, signature status `invalid` or `missing`, and no payload stored.
+
+Processing routes on `webhookEvent`:
+
+- Jira `issue_created` and `issue_updated` upsert `jira_issue_cache` (key, summary, status, priority, type, assignee). `issue_deleted` removes that key.
+- Confluence `page_removed` deletes the `page_snapshots` row when the payload includes a space key. Other page events refetch the page and upsert the snapshot. That refetch uses the stored OAuth client, so a page update needs a completed OAuth login even if scripts use basic auth.
+- Anything else is marked processed and left as an audit row.
+
+A handler error sets the row to `failed` and stores the exception text. `GET /api/webhooks/events` returns the latest rows (type, signature status, status, error, timestamps) and omits the payload. The dashboard table reloads on each `hitl` server-sent event, including `webhook_received` and `webhook_processed`.
+
+`WEBHOOK_TRIGGER_AGENT` does not start an agent session. When it is true, a successful handler also publishes `webhook_agent_hit` on the same Postgres channel.
+
+Local check, with the API already running:
+
+```bash
+make webhook-demo kind=issue
+python scripts/send_test_webhook.py --tamper          # signed, then the body is changed; expect 401
+python scripts/send_test_webhook.py --wrong-secret    # expect 401
+```
+
+Atlassian Cloud cannot reach localhost. Point a tunnel at port 8000, then register the public URL. Jira is registered for issue created, updated, and deleted. Pass `--confluence` to also register `page_updated` (the Makefile target registers Jira only):
+
+```bash
+make webhook-register url=https://<tunnel>/webhook/atlassian auth=basic
+python scripts/register_webhook.py --url https://<tunnel>/webhook/atlassian --confluence
+```
 
 ## PII
 
